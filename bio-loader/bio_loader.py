@@ -13,6 +13,7 @@ Serial protocol:
   Host   -> "bio clear\\n"             wipe stored program
   Device -> "OK"                       chunk accepted, not yet complete
   Device -> "ERR"                      bad base64, wrong length, or CRC mismatch
+  Device -> "ERR <reason>"             command rejected; abort upload
   Device -> "SUCCESS"                  last chunk received, program active
   Device -> "CLEAR"                    clear acknowledged
 
@@ -213,34 +214,22 @@ def open_port(port: str) -> serial.Serial:
         sys.exit(f"[ERROR] Cannot open serial port {port}: {e}")
 
 
-def readline_skip_echo(ser: serial.Serial) -> str:
-    """
-    Read a response line, skipping any '[console]' local-echo lines
-    """
-    raw      = ser.readline()
-    response = raw.decode("ascii", errors="replace").strip()
-    if response.startswith("[console]"):
-        print(f"[DBG]  skipping echo: {response}")
-        raw      = ser.readline()
-        response = raw.decode("ascii", errors="replace").strip()
-    return response
-
-
 def send_command(
     ser: serial.Serial,
     line: str,
     *,
     ok_responses: tuple[str, ...] = ("OK",),
     label: str = "command",
-) -> None:
+) -> str:
     """
     Send a single newline-terminated command and wait for a recognized response.
 
     The device may emit an arbitrary number of debug/log lines before the final
     OK or ERR.  This function consumes and prints all such lines, only acting on
     the first recognized response token:
-      - a string in ok_responses  -> return normally
+      - a string in ok_responses  -> return the acknowledgement
       - "ERR"                     -> retry (up to MAX_RETRIES), then exit
+      - "ERR <reason>"            -> stop immediately and report the device error
       - b"" from readline()       -> readline timed out (SERIAL_TIMEOUT seconds
                                     of silence); retry, then exit
     """
@@ -249,20 +238,21 @@ def send_command(
     for attempt in range(MAX_RETRIES + 1):
         ser.write(line_b)
         got_err    = False
-        timed_out  = False
         while True:
             raw = ser.readline()
             if not raw:                    # b"" -> SERIAL_TIMEOUT of silence
-                timed_out = True
                 break
-            response = raw.decode("ascii", errors="replace").strip()
+            response = raw.decode("utf-8", errors="replace").strip()
             if response.startswith("[console]"):
                 continue                   # skip local echo, keep reading
             if response in ok_responses:
-                return
+                return response
             if response == "ERR":
                 got_err = True
                 break
+
+            if response.startswith("ERR") and response[3:4].isspace():
+                sys.exit(f"[ERROR] {label}: {response}")
 
             if response:                   # debug / log line from the device
                 print(f"[DEV]  {response}")
@@ -401,46 +391,14 @@ def send_bio(
         for idx, chunk_data in enumerate(chunks):
             wire    = make_chunk(idx, chunk_data)
             encoded = base64.b64encode(wire).decode("ascii")
-            line    = f"bio {encoded}\n"
-            line_b  = line.encode("ascii")
-
-            for attempt in range(MAX_RETRIES + 1):
-                ser.write(line_b)
-
-                response = readline_skip_echo(ser)
-
-                if response == "SUCCESS":
-                    # Only reachable when needs_pad is False (all 64 chunks sent).
-                    print(f"[OK]  Chunk {idx + 1:>2}/{n_chunks} -> SUCCESS - transfer complete")
-                    send_command(ser, "bio reload", ok_responses=("BIO load successful",), label="bio reload")
-                    print("[OK]  Reload complete")
-                    return
-
-                if response == "OK":
-                    print(f"[OK]  Chunk {idx + 1:>2}/{n_chunks}")
-                    break
-
-                if response == "ERR":
-                    if attempt < MAX_RETRIES:
-                        print(f"[WARN] Chunk {idx + 1:>2}/{n_chunks} ERR - retry {attempt + 1}/{MAX_RETRIES}")
-                        time.sleep(RETRY_DELAY)
-                    else:
-                        sys.exit(
-                            f"[ERROR] Chunk {idx + 1}/{n_chunks} failed "
-                            f"after {MAX_RETRIES} retries"
-                        )
-                else:
-                    if attempt < MAX_RETRIES:
-                        print(
-                            f"[WARN] Chunk {idx + 1:>2}/{n_chunks} unexpected response "
-                            f"{response!r} - retry {attempt + 1}/{MAX_RETRIES}"
-                        )
-                        time.sleep(RETRY_DELAY)
-                    else:
-                        sys.exit(
-                            f"[ERROR] Chunk {idx + 1}/{n_chunks} - "
-                            f"no valid response after retries"
-                        )
+            label = f"Chunk {idx + 1}/{n_chunks}"
+            response = send_command(ser, f"bio {encoded}", ok_responses=("OK", "SUCCESS"), label=label)
+            if response == "SUCCESS":
+                print(f"[OK]  {label} -> SUCCESS - transfer complete")
+                send_command(ser, "bio reload", ok_responses=("BIO load successful",), label="bio reload")
+                print("[OK]  Reload complete")
+                return
+            print(f"[OK]  {label}")
 
             if line_delay > 0:
                 time.sleep(line_delay)
