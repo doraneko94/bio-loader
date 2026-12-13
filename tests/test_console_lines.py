@@ -70,6 +70,14 @@ class ConsoleLines(unittest.TestCase):
                                   if line and not line.startswith("[")], expected)
                 self.assertEqual(port.writes, [b"test\n"])
 
+    def test_device_reply_without_optional_readline(self):
+        output = StringIO()
+        with patch.dict(sys.modules, {"readline": None}):
+            session(Port([b"board reply\r\n"]), output, "test")
+        lines = output.getvalue().splitlines()
+        self.assertTrue(any(line.startswith("[WARN]") and "pyreadline3" in line for line in lines))
+        self.assertEqual([line for line in lines if line and not line.startswith("[")], ["board reply"])
+
     def test_reopen_after_interrupted_drain(self):
         class Interrupt(StringIO):
             def write(self, text):

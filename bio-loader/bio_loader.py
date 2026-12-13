@@ -452,8 +452,7 @@ def console_mode(port: str) -> None:
         import readline
         readline.set_history_length(500)
     except ImportError:
-        print("[WARN] readline unavailable - no history/arrow-key support")
-        print("       (Windows: pip install pyreadline3)")
+        print("[WARN] readline unavailable - no history/arrow-key support (Windows: pip install pyreadline3)")
 
     ser = open_port(port)
     pending = bytearray()  # Unconsumed console bytes belong to this connection.
