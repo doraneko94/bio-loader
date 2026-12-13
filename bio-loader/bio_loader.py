@@ -88,7 +88,7 @@ DEFAULT_LINE_DELAY = 0.2  # seconds between chunks
 # Keeps CPU near-zero during idle waits without adding noticeable latency.
 _POLL_SLEEP = 0.005
 
-def _readline(ser: serial.Serial, timeout: float) -> bytes:
+def _readline(ser: serial.Serial, timeout: float, pending: bytearray) -> bytes:
     """
     readline() replacement that sleeps instead of busy-waiting.
 
@@ -98,23 +98,22 @@ def _readline(ser: serial.Serial, timeout: float) -> bytes:
     keeping CPU usage near zero.  Resets the deadline each time new bytes
     arrive so a slow but continuous stream is not cut short.
     """
-    buf = bytearray()
     deadline = time.monotonic() + timeout
 
     while True:
-        if ser.in_waiting:
-            chunk = ser.read(ser.in_waiting)
-            buf.extend(chunk)
-            deadline = time.monotonic() + timeout   # data arrived - extend window
-            if b"\n" in buf:
-                idx = buf.index(b"\n")
-                line = bytes(buf[: idx + 1])
-                # push any remainder back into a small local buffer... we can't
-                # un-read from pyserial, but in practice the device sends one
-                # line at a time, so the remainder is almost always empty.
-                return line
+        end = pending.find(b"\n") + 1
+        if end:
+            line = bytes(pending[:end])
+            del pending[:end]
+            return line
+        waiting = ser.in_waiting
+        if waiting:
+            pending.extend(ser.read(waiting))
+            deadline = time.monotonic() + timeout
         elif time.monotonic() >= deadline:
-            return bytes(buf)   # timeout - return whatever we have (may be b"")
+            line = bytes(pending)
+            pending.clear()
+            return line
         else:
             time.sleep(_POLL_SLEEP)
 
@@ -499,6 +498,7 @@ def console_mode(port: str) -> None:
         print("       (Windows: pip install pyreadline3)")
 
     ser = open_port(port)
+    pending = bytearray()  # Unconsumed console bytes belong to this connection.
     # _readline manages its own deadline; no need to set ser.timeout here.
     # Leave it at the default (SERIAL_TIMEOUT) so send_command still works
     # if ever called from this context.
@@ -528,7 +528,7 @@ def console_mode(port: str) -> None:
             # ---- Drain device response until CONSOLE_DRAIN_TIMEOUT of silence --
             try:
                 while True:
-                    raw = _readline(ser, CONSOLE_DRAIN_TIMEOUT)
+                    raw = _readline(ser, CONSOLE_DRAIN_TIMEOUT, pending)
                     if not raw:               # timed out -> device quiet
                         break
                     decoded = raw.decode("ascii", errors="replace").rstrip("\r\n")
