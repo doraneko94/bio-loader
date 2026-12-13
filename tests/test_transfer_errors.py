@@ -34,18 +34,17 @@ class SerialPeer:
 
 
 class TransferErrors(unittest.TestCase):
-    def upload(self, peer):
+    def upload(self, peer, image_bytes=b"abcd"):
         with TemporaryDirectory() as work, patch.object(loader, "open_port", return_value=peer), \
              patch.object(loader, "wait_for_ready"):
             image = Path(work, "program.bin")
-            image.write_bytes(b"abcd")
+            image.write_bytes(image_bytes)
             loader.send_bio("test", str(image), [1, 2], 50_000, 0)
 
     def test_permanent_error_stops_at_each_upload_stage(self):
-        for demo in ("counter", "serialpdm"):
-            reason = f"ERR run test {demo} close before changing the BIO"
+        for reason in ("ERR pin unavailable", "ERR cannot write program"):
             for stage in range(5):  # pin, clk, binary chunk, pad, reload
-                with self.subTest(demo=demo, stage=stage):
+                with self.subTest(reason=reason, stage=stage):
                     replies = [["OK"], ["OK"], ["OK"], ["SUCCESS"], ["BIO load successful"]]
                     replies[stage] = ["[console] bio ...", "ERRATA informational log", reason]
                     peer = SerialPeer(replies[:stage + 1])
@@ -76,3 +75,25 @@ class TransferErrors(unittest.TestCase):
             self.upload(peer)
         self.assertEqual(len(peer.writes), loader.MAX_RETRIES + 1)
         self.assertTrue(peer.closed)
+
+    def test_lost_completion_ack_does_not_repeat_a_destructive_command(self):
+        for size, before_commit in [(4, 1), (loader.MAX_CODE_BYTES, loader.NUM_CHUNKS - 1)]:
+            with self.subTest(size=size):
+                peer = SerialPeer([["OK"]] * (2 + before_commit) + [[]])
+                with self.assertRaisesRegex(SystemExit, "repeat the entire upload"):
+                    self.upload(peer, bytes(size))
+                self.assertEqual(len(peer.writes), 3 + before_commit)
+                self.assertNotIn(b"bio reload\n", peer.writes)
+
+    def test_premature_success_cannot_start_a_partial_image(self):
+        peer = SerialPeer([["OK"], ["OK"], ["SUCCESS"]])
+        with self.assertRaisesRegex(SystemExit, "unexpected SUCCESS"):
+            self.upload(peer, bytes(128))
+        self.assertEqual(len(peer.writes), 3)
+
+    def test_silent_nonterminal_chunk_and_bare_err_on_pad_can_retry(self):
+        peer = SerialPeer([["OK"], ["OK"], [], ["OK"], ["ERR"], ["SUCCESS"], ["BIO load successful"]])
+        with patch.object(loader.time, "sleep"):
+            self.upload(peer)
+        self.assertEqual(peer.writes[2], peer.writes[3])
+        self.assertEqual(peer.writes[4:6], [b"bio pad\n"] * 2)

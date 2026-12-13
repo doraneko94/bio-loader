@@ -220,6 +220,7 @@ def send_command(
     *,
     ok_responses: tuple[str, ...] = ("OK",),
     label: str = "command",
+    completes_image: bool = False,
 ) -> str:
     """
     Send a single newline-terminated command and wait for a recognized response.
@@ -264,6 +265,9 @@ def send_command(
             else:
                 sys.exit(f"[ERROR] {label} failed after {MAX_RETRIES} retries")
         else:                              # timed_out
+            if completes_image:
+                # Older firmware consumes the image on commit. Repeating pad could erase it.
+                sys.exit(f"[ERROR] {label}: completion acknowledgement missing; repeat the entire upload")
             if attempt < MAX_RETRIES:
                 print(f"[WARN] {label} timed out waiting for response - retry {attempt + 1}/{MAX_RETRIES}")
                 time.sleep(RETRY_DELAY)
@@ -392,7 +396,11 @@ def send_bio(
             wire    = make_chunk(idx, chunk_data)
             encoded = base64.b64encode(wire).decode("ascii")
             label = f"Chunk {idx + 1}/{n_chunks}"
-            response = send_command(ser, f"bio {encoded}", ok_responses=("OK", "SUCCESS"), label=label)
+            last_full_chunk = idx == NUM_CHUNKS - 1
+            response = send_command(ser, f"bio {encoded}", ok_responses=("OK", "SUCCESS"),
+                                    label=label, completes_image=last_full_chunk)
+            if (response == "SUCCESS") != last_full_chunk:
+                sys.exit(f"[ERROR] {label}: unexpected {response}; repeat the entire upload")
             if response == "SUCCESS":
                 print(f"[OK]  {label} -> SUCCESS - transfer complete")
                 send_command(ser, "bio reload", ok_responses=("BIO load successful",), label="bio reload")
@@ -405,12 +413,10 @@ def send_bio(
 
         if needs_pad:
             print(f"[INFO] Sending pad command ({NUM_CHUNKS - n_chunks} slots zero-filled on device)")
-            send_command(ser, "bio pad", ok_responses=("SUCCESS",), label="bio pad")
+            send_command(ser, "bio pad", ok_responses=("SUCCESS",), label="bio pad", completes_image=True)
             print("[OK]  Pad accepted - transfer complete")
             send_command(ser, "bio reload", ok_responses=("BIO load successful",), label="bio reload")
             print("[OK]  Reload complete")
-        else:
-            print("[WARN] All chunks sent but SUCCESS was never received")
 
     finally:
         ser.close()

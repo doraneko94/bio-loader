@@ -44,12 +44,12 @@ def session(port, out, command):
 
 class ConsoleLines(unittest.TestCase):
     def test_echo_and_response_in_one_read(self):
-        port = Port([b"[console] test counter capture\r\nCounter signal sequence complete\r\n"])
+        port = Port([b"[console] echo hello\r\nhello\r\n"])
         out = StringIO()
-        session(port, out, "test counter capture")
-        self.assertEqual(out.getvalue().splitlines().count("Counter signal sequence complete"), 1)
+        session(port, out, "echo hello")
+        self.assertEqual(out.getvalue().splitlines().count("hello"), 1)
         self.assertNotIn("[console]", out.getvalue())
-        self.assertEqual(port.writes, [b"test counter capture\n"])
+        self.assertEqual(port.writes, [b"echo hello\n"])
 
     def test_several_lines_and_split_crlf(self):
         port = Port([b"one\ntw", b"o\r", b"\n\nthree\nfour", b"!\n"])
